@@ -1,17 +1,21 @@
-"""Phase 4: weekly revenue forecasting by product category with Prophet.
+"""Phase 4: weekly revenue (demand) forecasting by category with Prophet.
 
 For the total business and each top category:
-  1. Aggregate delivered-order revenue by week.
-  2. Hold out the last 12 weeks, fit Prophet on the rest, and measure
-     MAPE and WAPE against a naive baseline (mean of the last 4 weeks).
-  3. Refit on all history and forecast the next 12 weeks.
+  1. Aggregate weekly revenue of all non-canceled orders (demand at the
+     time of purchase, so recent weeks aren't undercounted by orders
+     still in transit).
+  2. Rolling-origin backtest: forecast `horizon` weeks ahead from many
+     different start dates and average the errors (MAPE, WAPE), compared
+     with a naive baseline (mean of the last 4 weeks). One test window is
+     too fragile: 2018 includes a truckers' strike and the World Cup.
+  3. Refit on all history and forecast the next `horizon` weeks.
 
 Results go to the `revenue_forecasts` table (used by the dashboard),
 outputs/forecast_metrics.csv and charts in outputs/figures/.
 
 Usage
-    python src/forecasting.py                 # total + top 8 categories
-    python src/forecasting.py --top 5 --horizon 8
+    python src/forecasting.py                  # total + top 8 categories, 8 weeks
+    python src/forecasting.py --top 5 --horizon 4 --folds 10
 """
 import argparse
 import logging
@@ -55,7 +59,7 @@ JOIN orders o   ON o.order_id = oi.order_id
 JOIN products p ON p.product_id = oi.product_id
 LEFT JOIN category_translation t
        ON t.product_category_name = p.product_category_name
-WHERE o.order_status = 'delivered'
+WHERE o.order_status NOT IN ('canceled', 'unavailable')
   AND o.order_purchase_timestamp >= '2017-01-02'
 GROUP BY 1, 2
 """
@@ -66,13 +70,16 @@ def load_weekly(engine, top: int) -> pd.DataFrame:
     with engine.connect() as conn:
         long = pd.read_sql(text(WEEKLY_SQL), conn, parse_dates=["week"])
 
-    # Drop the last, incomplete week and the sparse tail of the data
-    last_full_week = long["week"].max() - pd.Timedelta(days=7)
-    long = long[long["week"] <= last_full_week]
-
     wide = long.pivot_table(index="week", columns="category", values="revenue",
                             aggfunc="sum", fill_value=0.0)
     wide = wide.asfreq("W-MON", fill_value=0.0)
+
+    # The extract tapers off at the end (half-collected weeks). Drop trailing
+    # weeks below 60% of the median of the 8 weeks before them.
+    total = wide.sum(axis=1)
+    while len(total) > 9 and total.iloc[-1] < 0.6 * total.iloc[-9:-1].median():
+        total = total.iloc[:-1]
+    wide = wide.loc[total.index]
     top_cats = wide.sum().sort_values(ascending=False).index[:top]
     out = wide[top_cats].copy()
     out.insert(0, TOTAL, wide.sum(axis=1))
@@ -87,7 +94,10 @@ def fit_prophet(series: pd.Series) -> Prophet:
         yearly_seasonality=False,   # under 2 years of data: not enough to learn it
         weekly_seasonality=False,   # data is already weekly
         daily_seasonality=False,
+        # Conservative trend (0.1) chosen by rolling backtests: more flexible
+        # trends chase 2018's shocks and forecast much worse.
         changepoint_prior_scale=0.1,
+        changepoint_range=0.95,     # let the trend bend in 2018, not just 2017
         interval_width=0.8,
     )
     return model.fit(df)
@@ -113,16 +123,26 @@ def error_metrics(actual: pd.Series, pred: pd.Series) -> tuple[float, float]:
     return round(mape, 2), round(wape, 2)
 
 
-def backtest(series: pd.Series, horizon: int) -> dict:
-    train, test = series.iloc[:-horizon], series.iloc[-horizon:]
-    fc = predict(fit_prophet(train), horizon).loc[test.index, "yhat"]
-    naive = pd.Series(train.iloc[-4:].mean(), index=test.index)
-    p_mape, p_wape = error_metrics(test, fc)
-    n_mape, n_wape = error_metrics(test, naive)
-    return {"prophet_mape": p_mape, "prophet_wape": p_wape,
-            "naive_mape": n_mape, "naive_wape": n_wape,
-            "wape_improvement_pct": round(100 * (n_wape - p_wape) / n_wape, 1)
-            if n_wape else None}
+def backtest(series: pd.Series, horizon: int, folds: int, step: int = 2) -> dict:
+    """Rolling-origin backtest: average error over `folds` forecast origins,
+    `step` weeks apart, ending at the last possible origin."""
+    last = len(series) - horizon
+    origins = [last - step * k for k in range(folds) if last - step * k >= 26][::-1]
+    p_m, p_w, n_m, n_w, wins = [], [], [], [], 0
+    for o in origins:
+        train, test = series.iloc[:o], series.iloc[o:o + horizon]
+        fc = predict(fit_prophet(train), horizon).loc[test.index, "yhat"]
+        naive = pd.Series(train.iloc[-4:].mean(), index=test.index)
+        pm, pw = error_metrics(test, fc)
+        nm, nw = error_metrics(test, naive)
+        p_m.append(pm); p_w.append(pw); n_m.append(nm); n_w.append(nw)
+        wins += pw < nw
+    p_wape, n_wape = float(np.mean(p_w)), float(np.mean(n_w))
+    return {"prophet_mape": round(float(np.mean(p_m)), 2), "prophet_wape": round(p_wape, 2),
+            "naive_mape": round(float(np.mean(n_m)), 2), "naive_wape": round(n_wape, 2),
+            "wape_improvement_pct": round(100 * (n_wape - p_wape) / n_wape, 1) if n_wape else None,
+            "prophet_win_rate_pct": round(100 * wins / len(origins), 1),
+            "folds": len(origins)}
 
 
 def plot_forecast(name: str, history: pd.Series, fc: pd.DataFrame, ax) -> None:
@@ -133,30 +153,44 @@ def plot_forecast(name: str, history: pd.Series, fc: pd.DataFrame, ax) -> None:
     ax.plot(future.index, future["yhat"], color="tab:orange", lw=2, label="Forecast")
     ax.fill_between(future.index, future["yhat_lower"], future["yhat_upper"],
                     color="tab:orange", alpha=0.25, label="80% interval")
-    ax.set_title(name, fontsize=10)
+    ax.set_title(f"{name} ({fc['model'].iloc[-1]})" if "model" in fc else name, fontsize=10)
     ax.tick_params(labelsize=8)
 
 
-def run(top: int = 8, horizon: int = 12) -> pd.DataFrame:
+def run(top: int = 8, horizon: int = 8, folds: int = 16) -> pd.DataFrame:
     FIG_DIR.mkdir(parents=True, exist_ok=True)
     engine = get_engine()
 
     print("1/4  Loading weekly revenue ...")
     wide = load_weekly(engine, top)
-    if len(wide) < horizon * 3:
-        raise SystemExit(f"Only {len(wide)} weeks of data; need at least {horizon * 3}.")
+    if len(wide) < 26 + horizon:
+        raise SystemExit(f"Only {len(wide)} weeks of data; need at least {26 + horizon}.")
 
-    print(f"2/4  Backtesting on the last {horizon} weeks ...")
+    print(f"2/4  Rolling backtest: {horizon}-week forecasts from up to {folds} start dates ...")
     metrics, forecasts = [], []
     for name in wide.columns:
         series = wide[name]
-        m = backtest(series, horizon)
-        m.update({"series": name, "weekly_avg_revenue": round(series.mean(), 2)})
+        m = backtest(series, horizon, folds)
+        # Champion = whichever method had the lower backtest WAPE for this series
+        champ = "prophet" if m["prophet_wape"] <= m["naive_wape"] else "naive"
+        m.update({"series": name, "weekly_avg_revenue": round(series.mean(), 2),
+                  "champion": champ,
+                  "champion_wape": m[f"{champ}_wape"], "champion_mape": m[f"{champ}_mape"]})
         metrics.append(m)
-        print(f"  {name:<32} Prophet MAPE {m['prophet_mape']:>6.1f}%  "
-              f"WAPE {m['prophet_wape']:>6.1f}%  | naive WAPE {m['naive_wape']:>6.1f}%")
+        print(f"  {name:<28} Prophet MAPE {m['prophet_mape']:>6.1f}%  "
+              f"WAPE {m['prophet_wape']:>6.1f}%  | naive WAPE {m['naive_wape']:>6.1f}%  "
+              f"| Prophet wins {m['prophet_win_rate_pct']:>5.1f}% of folds")
 
         fc = predict(fit_prophet(series), horizon)  # refit on all history
+        if champ == "naive":
+            # flat forecast at the recent level; 80% band from recent volatility
+            future = fc.index > series.index.max()
+            level, spread = series.iloc[-4:].mean(), 1.28 * series.iloc[-8:].std()
+            fc.loc[future, "yhat"] = level
+            fc.loc[future, "yhat_lower"] = max(level - spread, 0)
+            fc.loc[future, "yhat_upper"] = level + spread
+            fc.loc[~future, ["yhat", "yhat_lower", "yhat_upper"]] = np.nan
+        fc["model"] = champ
         fc["actual"] = series.reindex(fc.index)
         fc["series"] = name
         fc["is_forecast"] = fc.index > series.index.max()
@@ -193,18 +227,21 @@ def run(top: int = 8, horizon: int = 12) -> pd.DataFrame:
                                 "yhat_lower": "forecast_lower",
                                 "yhat_upper": "forecast_upper"}))
     table = table[["category", "week", "actual", "forecast", "forecast_lower",
-                   "forecast_upper", "is_forecast"]]
+                   "forecast_upper", "is_forecast", "model"]]
     table[["forecast", "forecast_lower", "forecast_upper"]] = \
         table[["forecast", "forecast_lower", "forecast_upper"]].round(2)
     table.to_sql("revenue_forecasts", engine, if_exists="replace", index=False,
                  method=copy_insert, chunksize=50_000)
 
     cat_rows = metrics_df.drop(index=TOTAL)
-    print(f"\nTotal revenue:   MAPE {metrics_df.loc[TOTAL, 'prophet_mape']}%, "
-          f"WAPE {metrics_df.loc[TOTAL, 'prophet_wape']}% "
-          f"(naive WAPE {metrics_df.loc[TOTAL, 'naive_wape']}%)")
-    print(f"Category median: MAPE {cat_rows['prophet_mape'].median():.1f}%, "
-          f"WAPE {cat_rows['prophet_wape'].median():.1f}%")
+    t = metrics_df.loc[TOTAL]
+    print(f"\nTotal revenue ({int(t['folds'])}-fold rolling backtest, {horizon}-week horizon): "
+          f"MAPE {t['prophet_mape']}%, WAPE {t['prophet_wape']}% "
+          f"vs. naive WAPE {t['naive_wape']}% ({t['wape_improvement_pct']}% better)")
+    print(f"Categories: Prophet is champion for {(cat_rows['champion'] == 'prophet').sum()} "
+          f"of {len(cat_rows)}; median champion WAPE {cat_rows['champion_wape'].median():.1f}% "
+          f"(Prophet-only {cat_rows['prophet_wape'].median():.1f}%, "
+          f"naive-only {cat_rows['naive_wape'].median():.1f}%)")
     print("Saved revenue_forecasts table, outputs/forecast_metrics.csv and charts.")
     return metrics_df
 
@@ -213,6 +250,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--top", type=int, default=8, help="number of categories")
-    parser.add_argument("--horizon", type=int, default=12, help="weeks to forecast")
+    parser.add_argument("--horizon", type=int, default=8, help="weeks to forecast")
+    parser.add_argument("--folds", type=int, default=16, help="backtest start dates")
     args = parser.parse_args()
-    run(args.top, args.horizon)
+    run(args.top, args.horizon, args.folds)

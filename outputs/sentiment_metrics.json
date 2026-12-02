@@ -1,0 +1,16 @@
+{
+  "reviews_scored": 5001,
+  "label_accuracy": 0.7746,
+  "exact_star_accuracy": 0.6025,
+  "within_one_star": 0.8266,
+  "correlation_with_stars": 0.7768,
+  "negative_precision": 0.6514,
+  "negative_recall": 0.9068,
+  "negative_pct_on_time": 29.3,
+  "negative_pct_late": 76.8,
+  "repeat_rate_by_first_review_sentiment": {
+    "negative": 5.07,
+    "neutral": 5.99,
+    "positive": 6.12
+  }
+}

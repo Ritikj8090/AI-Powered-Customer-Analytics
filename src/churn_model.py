@@ -54,7 +54,7 @@ TOP_CATEGORIES = 15  # other categories are grouped as "other"
 ORDERS_SQL = """
 WITH main_item AS (           -- the most expensive item decides the category
     SELECT DISTINCT ON (oi.order_id)
-           oi.order_id,
+           oi.order_id, oi.seller_id, oi.product_id,
            COALESCE(t.product_category_name_english,
                     p.product_category_name, 'unknown') AS category,
            s.seller_state
@@ -68,6 +68,10 @@ WITH main_item AS (           -- the most expensive item decides the category
 sellers_per_order AS (
     SELECT order_id, COUNT(DISTINCT seller_id) AS n_sellers
     FROM order_items GROUP BY order_id
+),
+first_review AS (
+    SELECT order_id, MIN(review_creation_date) AS review_ts
+    FROM order_reviews GROUP BY order_id
 )
 SELECT e.order_id, e.customer_unique_id, e.customer_state,
        e.purchase_ts, e.delivered_ts, e.estimated_ts,
@@ -79,7 +83,8 @@ SELECT e.order_id, e.customer_unique_id, e.customer_state,
        e.delivery_days::FLOAT     AS delivery_days,
        e.days_vs_estimate::FLOAT  AS days_vs_estimate,
        e.is_late,
-       m.category, m.seller_state, s.n_sellers,
+       m.category, m.seller_state, m.seller_id, m.product_id, s.n_sellers,
+       fr.review_ts,
        (EXTRACT(EPOCH FROM o.order_approved_at - o.order_purchase_timestamp)
             / 3600.0)::FLOAT     AS approval_hours,
        (EXTRACT(EPOCH FROM o.order_delivered_carrier_date - o.order_purchase_timestamp)
@@ -90,6 +95,7 @@ FROM v_orders_enriched e
 JOIN orders o USING (order_id)
 LEFT JOIN main_item m USING (order_id)
 LEFT JOIN sellers_per_order s USING (order_id)
+LEFT JOIN first_review fr USING (order_id)
 WHERE e.order_status = 'delivered'
 """
 
@@ -97,7 +103,8 @@ WHERE e.order_status = 'delivered'
 def load_orders(engine) -> pd.DataFrame:
     with engine.connect() as conn:
         df = pd.read_sql(text(ORDERS_SQL), conn,
-                         parse_dates=["purchase_ts", "delivered_ts", "estimated_ts"])
+                         parse_dates=["purchase_ts", "delivered_ts", "estimated_ts",
+                                      "review_ts"])
     top = df["category"].value_counts().index[:TOP_CATEGORIES]
     df["category"] = df["category"].where(df["category"].isin(top), "other")
     return df
@@ -190,6 +197,10 @@ def churn_datasets(orders: pd.DataFrame, horizon: int):
 REVIEW_GROUPS = {
     "Delivery experience": ["delivery_days", "days_vs_estimate", "is_late",
                             "days_to_carrier", "promised_days", "approval_hours"],
+    "Seller track record": ["seller_past_reviews", "seller_past_avg_score",
+                            "seller_past_neg_rate", "seller_past_late_rate"],
+    "Product track record": ["product_past_reviews", "product_past_avg_score",
+                             "product_past_neg_rate", "product_past_late_rate"],
     "Price & basket":      ["order_total", "freight_ratio", "n_items", "n_sellers",
                             "max_installments"],
     "Location":            ["customer_state_", "seller_state_", "same_state"],
@@ -198,18 +209,62 @@ REVIEW_GROUPS = {
 }
 
 
+def track_record(orders: pd.DataFrame, key: str, prefix: str) -> pd.DataFrame:
+    """A seller's (or product's) history as of each order's purchase time.
+
+    Only reviews written, and deliveries completed, BEFORE the purchase are
+    counted, so the features never use information from the future.
+    """
+    rev = (orders.dropna(subset=["review_ts", "review_score", key])
+                 [[key, "review_ts", "review_score"]].sort_values("review_ts"))
+    rev["neg"] = (rev["review_score"] <= 2).astype(float)
+    g = rev.groupby(key)
+    rev["n"] = g.cumcount() + 1
+    rev["sum_score"] = g["review_score"].cumsum()
+    rev["sum_neg"] = g["neg"].cumsum()
+
+    dl = (orders.dropna(subset=["delivered_ts", "is_late", key])
+                [[key, "delivered_ts", "is_late"]].sort_values("delivered_ts"))
+    gd = dl.groupby(key)
+    dl["n_delivered"] = gd.cumcount() + 1
+    dl["sum_late"] = gd["is_late"].cumsum()
+
+    left = (orders[["order_id", key, "purchase_ts"]].dropna(subset=[key])
+                  .sort_values("purchase_ts"))
+    hist = pd.merge_asof(left, rev[[key, "review_ts", "n", "sum_score", "sum_neg"]],
+                         left_on="purchase_ts", right_on="review_ts", by=key,
+                         allow_exact_matches=False)
+    hist = pd.merge_asof(hist.sort_values("purchase_ts"),
+                         dl[[key, "delivered_ts", "n_delivered", "sum_late"]],
+                         left_on="purchase_ts", right_on="delivered_ts", by=key,
+                         allow_exact_matches=False)
+    return pd.DataFrame({
+        "order_id": hist["order_id"],
+        f"{prefix}_past_reviews": hist["n"].fillna(0),
+        f"{prefix}_past_avg_score": hist["sum_score"] / hist["n"],
+        f"{prefix}_past_neg_rate": hist["sum_neg"] / hist["n"],
+        f"{prefix}_past_late_rate": hist["sum_late"] / hist["n_delivered"],
+    })
+
+
 def review_datasets(orders: pd.DataFrame, test_months: int = 5):
+    orders = (orders.merge(track_record(orders, "seller_id", "seller"), on="order_id", how="left")
+                    .merge(track_record(orders, "product_id", "product"), on="order_id", how="left"))
     df = orders.dropna(subset=["review_score", "delivered_ts"]).copy()
     df["target"] = (df["review_score"] <= 2).astype(int)
     df["freight_ratio"] = df["freight_value"] / df["order_total"]
     df["same_state"] = (df["customer_state"] == df["seller_state"]).astype(int)
-    cols = REVIEW_GROUPS["Delivery experience"] + REVIEW_GROUPS["Price & basket"] + [
-        "same_state", "customer_state", "seller_state", "main_payment_type",
-        "category", "target"]
+    cols = (REVIEW_GROUPS["Delivery experience"] + REVIEW_GROUPS["Seller track record"]
+            + REVIEW_GROUPS["Product track record"] + REVIEW_GROUPS["Price & basket"]
+            + ["same_state", "customer_state", "seller_state", "main_payment_type",
+               "category", "target"])
     df = df.set_index("order_id")
     split = df["purchase_ts"].max().normalize() - pd.DateOffset(months=test_months)
     print(f"  train: orders before {split.date()} | test: orders from {split.date()}")
-    return df.loc[df["purchase_ts"] < split, cols], df.loc[df["purchase_ts"] >= split, cols]
+    train = df[df["purchase_ts"] < split]
+    # early-stopping validation = the most recent 15% of training orders
+    val_mask = (train["purchase_ts"] >= train["purchase_ts"].quantile(0.85)).to_numpy()
+    return train[cols], df.loc[df["purchase_ts"] >= split, cols], val_mask
 
 
 # =====================================================================
@@ -232,19 +287,32 @@ def encode(train: pd.DataFrame, *others: pd.DataFrame):
     return out
 
 
-def train_xgb(X: pd.DataFrame, y: pd.Series) -> XGBClassifier:
-    X_fit, X_val, y_fit, y_val = train_test_split(
-        X, y, test_size=0.15, stratify=y, random_state=RANDOM_STATE)
-    model = XGBClassifier(
-        n_estimators=1000, learning_rate=0.03, max_depth=4,
-        subsample=0.8, colsample_bytree=0.8, min_child_weight=5,
-        # No class re-weighting: it would barely change AUC but would push
-        # predicted probabilities toward 0.5, making them meaningless.
-        eval_metric="auc", early_stopping_rounds=50,
-        random_state=RANDOM_STATE, n_jobs=-1)
-    model.fit(X_fit, y_fit, eval_set=[(X_val, y_val)], verbose=False)
-    print(f"  XGBoost stopped at {model.best_iteration + 1} trees")
-    return model
+XGB_PARAMS = dict(
+    learning_rate=0.05, max_depth=4, subsample=0.8, colsample_bytree=0.8,
+    min_child_weight=10,
+    # No class re-weighting: it would barely change AUC but would push
+    # predicted probabilities toward 0.5, making them meaningless.
+    random_state=RANDOM_STATE, n_jobs=-1)
+
+
+def train_xgb(X: pd.DataFrame, y: pd.Series, val_mask=None) -> XGBClassifier:
+    """Pick the number of trees on a validation set, then refit on all rows.
+
+    Early stopping watches log-loss rather than AUC: with only a few hundred
+    positive examples AUC jumps around between rounds and stops too early.
+    """
+    if val_mask is None:
+        _, val_idx = train_test_split(np.arange(len(y)), test_size=0.2, stratify=y,
+                                      random_state=RANDOM_STATE)
+        val_mask = np.zeros(len(y), dtype=bool)
+        val_mask[val_idx] = True
+    probe = XGBClassifier(n_estimators=2000, eval_metric="logloss",
+                          early_stopping_rounds=60, **XGB_PARAMS)
+    probe.fit(X[~val_mask], y[~val_mask], eval_set=[(X[val_mask], y[val_mask])],
+              verbose=False)
+    n_trees = probe.best_iteration + 1
+    print(f"  XGBoost: {n_trees} trees chosen on validation; refitting on all rows")
+    return XGBClassifier(n_estimators=n_trees, **XGB_PARAMS).fit(X, y)
 
 
 def train_baseline(X: pd.DataFrame, y: pd.Series):
@@ -347,7 +415,7 @@ def run(target: str = "churn", horizon: int = 180) -> dict:
         X_train, X_test, X_current = encode(train, test, current)
         groups = CHURN_GROUPS
     else:
-        train, test = review_datasets(orders)
+        train, test, val_mask = review_datasets(orders)
         X_train, X_test = encode(train, test)
         groups = REVIEW_GROUPS
     y_train, y_test = train["target"], test["target"]
@@ -358,7 +426,7 @@ def run(target: str = "churn", horizon: int = 180) -> dict:
         raise SystemExit("Not enough positive examples to train. Try a longer --horizon.")
 
     print("3/5  Training XGBoost and baseline ...")
-    xgb = train_xgb(X_train, y_train)
+    xgb = train_xgb(X_train, y_train, None if target == "churn" else val_mask)
     base = train_baseline(X_train, y_train)
     p_xgb = xgb.predict_proba(X_test)[:, 1]
     p_base = base.predict_proba(X_test)[:, 1]

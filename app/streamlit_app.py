@@ -183,6 +183,9 @@ with tabs[2]:
         missing("Phase 3", "python src/churn_model.py")
     else:
         m = metrics("churn")
+        st.caption("About 97% of Olist customers never buy again, so predicting the few "
+                   "who return is hard: an AUC near 0.6 means a weak signal. The stronger, "
+                   "actionable model is the negative-review early warning below.")
         if m:
             x = m["xgboost"]
             c = st.columns(4)
@@ -254,20 +257,26 @@ with tabs[3]:
             go.Scatter(x=fut["week"], y=fut["forecast"], name="Forecast",
                        line=dict(color="#ff7f0e", width=3)),
         ])
-        fig.update_layout(title=f"Weekly revenue: {choice}", yaxis_title="Revenue (R$)")
+        model_used = fut["model"].iloc[0] if "model" in fut and len(fut) else "prophet"
+        fig.update_layout(title=f"Weekly revenue: {choice} (model: {model_used})",
+                          yaxis_title="Revenue (R$)")
         st.plotly_chart(fig, width="stretch")
 
         m = metrics("forecast")
         if m:
             mdf = pd.DataFrame(m).set_index("series")
             row = mdf.loc[choice]
+            champ_wape = row.get("champion_wape", row["prophet_wape"])
+            champ_mape = row.get("champion_mape", row["prophet_mape"])
             c = st.columns(3)
-            c[0].metric("Backtest MAPE", f"{row['prophet_mape']:.1f}%")
-            c[1].metric("Backtest WAPE", f"{row['prophet_wape']:.1f}%",
-                        f"{row['naive_wape'] - row['prophet_wape']:+.1f} pts vs. naive",
-                        delta_color="inverse" if row["naive_wape"] < row["prophet_wape"] else "normal")
-            c[2].metric("Next 12 weeks (forecast)", money(fut["forecast"].sum()))
-            with st.expander("Accuracy for every series (last 12 weeks held out)"):
+            c[0].metric("Backtest MAPE", f"{champ_mape:.1f}%")
+            c[1].metric("Backtest WAPE", f"{champ_wape:.1f}%",
+                        f"{row['naive_wape'] - champ_wape:+.1f} pts vs. naive")
+            c[2].metric(f"Next {len(fut)} weeks (forecast)", money(fut["forecast"].sum()))
+            st.caption("Accuracy comes from a rolling backtest: forecasts made from "
+                       f"{int(row.get('folds', 1))} different start dates and averaged. "
+                       "Each series uses whichever model (Prophet or naive) won its backtest.")
+            with st.expander("Backtest accuracy for every series"):
                 st.dataframe(mdf, width="stretch")
 
 # ---------------------------------------------------------------------

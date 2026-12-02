@@ -41,19 +41,24 @@ MODEL_NAME = "nlptown/bert-base-multilingual-uncased-sentiment"
 
 # Keywords are matched after lower-casing and removing accents.
 THEMES = {
-    # specific phrases only: plain "entrega"/"prazo" also appear in praise
-    # ("entrega rapida", "chegou antes do prazo")
+    # Specific complaint phrases only: plain words like "entrega", "prazo",
+    # "qualidade" or "vendedor" also appear in praise ("entrega rapida",
+    # "otima qualidade", "vendedor atencioso").
     "Late / missing delivery": ["atras", "nao chegou", "nao recebi", "ainda nao",
                                 "fora do prazo", "nao foi entregue", "nao entreg",
                                 "demor", "aguardando", "extravi"],
-    "Wrong or incomplete item": ["errado", "diferente", "faltou", "falta", "incomplet",
-                                 "so recebi", "veio outro", "apenas um", "trocado"],
+    "Wrong or incomplete item": ["errado", "diferente do", "faltou", "falta ",
+                                 "incomplet", "so recebi", "veio outro", "apenas um",
+                                 "trocado", "veio so", "somente um"],
     "Damaged / defective":      ["quebrad", "defeito", "danificad", "estragad",
-                                 "nao funciona", "rasgad", "amassad"],
-    "Product quality":          ["qualidade", "pessim", "ruim", "fragil", "frágil",
-                                 "material", "fraco"],
-    "Seller / support":         ["vendedor", "atendimento", "contato", "resposta",
-                                 "reclam", "devolu", "reembols", "estorno"],
+                                 "nao funciona", "rasgad", "amassad", "parou de funcionar"],
+    "Poor product quality":     ["pessima qualidade", "baixa qualidade", "ma qualidade",
+                                 "qualidade ruim", "qualidade inferior", "fragil",
+                                 "material fraco", "nao gostei", "decepcion",
+                                 "nao vale", "propaganda enganosa"],
+    "Refund / support issues":  ["reclam", "devolu", "reembols", "estorno",
+                                 "entrei em contato", "sem resposta", "nao respond",
+                                 "cancelamento", "dinheiro de volta"],
 }
 
 
@@ -76,10 +81,10 @@ def load_reviews(engine, limit: int | None) -> pd.DataFrame:
     with engine.connect() as conn:
         df = pd.read_sql(text(sql), conn)
     if limit and len(df) > limit:
-        # stratified sample so every star rating stays represented
-        df = (df.groupby("review_score", group_keys=False)
-                .apply(lambda g: g.sample(max(1, int(limit * len(g) / len(df))),
-                                          random_state=42)))
+        # Stratified sample so every star rating keeps its real share.
+        # (groupby().sample keeps all columns; groupby().apply drops the
+        # grouping column in newer pandas versions.)
+        df = df.groupby("review_score").sample(frac=limit / len(df), random_state=42)
     print(f"Reviews with text: {len(df):,}")
     return df.reset_index(drop=True)
 
@@ -137,7 +142,8 @@ def tag_themes(texts: pd.Series) -> pd.DataFrame:
     norm = texts.map(normalize)
     out = {}
     for theme, words in THEMES.items():
-        pattern = "|".join(re.escape(normalize(w)) for w in words)
+        # \b = start of a word, so "ma qualidade" doesn't match "otima qualidade"
+        pattern = r"\b(?:" + "|".join(re.escape(normalize(w)) for w in words) + ")"
         out[theme] = norm.str.contains(pattern, regex=True).astype(int)
     return pd.DataFrame(out, index=texts.index)
 

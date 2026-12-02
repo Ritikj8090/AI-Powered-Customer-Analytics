@@ -51,6 +51,26 @@ def save_metrics(engine, name: str, metrics: dict) -> None:
             {"name": name, "metrics": json.dumps(metrics, default=str)})
 
 
+def copy_dataframe(engine, table: str, df) -> None:
+    """Bulk-load a DataFrame into an existing table with one COPY.
+
+    Writes the frame to an in-memory CSV and streams it to PostgreSQL in a
+    single statement: seconds for a million rows, instead of the minutes
+    pandas.to_sql can take.
+    """
+    buf = io.StringIO()
+    df.to_csv(buf, index=False, header=False, date_format="%Y-%m-%d %H:%M:%S")
+    buf.seek(0)
+    columns = ", ".join(f'"{c}"' for c in df.columns)
+    raw = engine.raw_connection()
+    try:
+        with raw.cursor() as cur:
+            cur.copy_expert(f"COPY {table} ({columns}) FROM STDIN WITH (FORMAT csv)", buf)
+        raw.commit()
+    finally:
+        raw.close()
+
+
 def copy_insert(table, conn, keys, data_iter):
     """pandas.to_sql 'method' that uses PostgreSQL COPY.
 

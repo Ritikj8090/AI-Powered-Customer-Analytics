@@ -1,0 +1,4 @@
+,pred negative,pred neutral,pred positive
+true negative,1168,61,59
+true neutral,228,99,100
+true positive,397,282,2607

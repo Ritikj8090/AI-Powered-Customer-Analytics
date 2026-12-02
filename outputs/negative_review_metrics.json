@@ -1,0 +1,40 @@
+{
+  "target": "negative_review",
+  "xgboost": {
+    "roc_auc": 0.7428,
+    "pr_auc": 0.3717,
+    "positive_rate": 0.1051,
+    "top10_capture": 0.3819,
+    "top10_lift": 3.82
+  },
+  "logistic_regression": {
+    "roc_auc": 0.7368,
+    "pr_auc": 0.3333,
+    "positive_rate": 0.1051,
+    "top10_capture": 0.3737,
+    "top10_lift": 3.74
+  },
+  "train_rows": 63318,
+  "test_rows": 32506,
+  "driver_group_share_pct": {
+    "Delivery experience": 45.79999923706055,
+    "Price & basket": 21.100000381469727,
+    "Seller track record": 14.600000381469727,
+    "Product track record": 10.399999618530273,
+    "Location": 5.0,
+    "Product category": 2.799999952316284,
+    "Payment method": 0.20000000298023224
+  },
+  "top_features": {
+    "days_vs_estimate": 0.3693999946117401,
+    "n_items": 0.25290000438690186,
+    "delivery_days": 0.21170000731945038,
+    "seller_past_avg_score": 0.09380000084638596,
+    "product_past_avg_score": 0.08839999884366989,
+    "is_late": 0.06719999760389328,
+    "days_to_carrier": 0.06210000067949295,
+    "seller_past_neg_rate": 0.0608999989926815,
+    "seller_past_reviews": 0.05310000106692314,
+    "product_past_late_rate": 0.038100000470876694
+  }
+}

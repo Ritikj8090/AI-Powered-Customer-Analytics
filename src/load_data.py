@@ -18,7 +18,7 @@ from pathlib import Path
 import pandas as pd
 from sqlalchemy import text
 
-from db import copy_insert, get_engine
+from db import copy_dataframe, get_engine
 
 ROOT = Path(__file__).resolve().parent.parent
 SQL_DIR = ROOT / "sql"
@@ -64,7 +64,10 @@ PRIMARY_KEYS = {
 
 def read_and_clean(table: str, path: Path, date_cols: list[str]) -> pd.DataFrame:
     # utf-8-sig strips the byte-order mark at the start of some Olist files
-    df = pd.read_csv(path, dtype=TEXT_COLUMNS, encoding="utf-8-sig")
+    df = pd.read_csv(path, dtype=TEXT_COLUMNS, encoding="utf-8-sig", low_memory=False)
+
+    # Some copies of the data have trailing empty columns ("Unnamed: 7")
+    df = df.loc[:, ~df.columns.str.startswith("Unnamed")]
 
     # Fix Olist's misspelled column names ("lenght" -> "length")
     df.columns = [c.replace("lenght", "length") for c in df.columns]
@@ -112,10 +115,10 @@ def main() -> None:
 
     print("2/4  Loading tables ...")
     for table, (filename, date_cols) in TABLES.items():
+        t0 = time.time()
         df = read_and_clean(table, args.data_dir / filename, date_cols)
-        df.to_sql(table, engine, if_exists="append", index=False,
-                  method=copy_insert, chunksize=50_000)
-        print(f"    {table:<22} {len(df):>10,} rows")
+        copy_dataframe(engine, table, df)
+        print(f"    {table:<22} {len(df):>10,} rows  ({time.time() - t0:.1f}s)")
 
     print("3/4  Creating analysis views ...")
     run_sql_file(engine, SQL_DIR / "views.sql")

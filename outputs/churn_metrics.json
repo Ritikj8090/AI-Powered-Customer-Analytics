@@ -1,41 +1,41 @@
 {
   "target": "churn",
   "xgboost": {
-    "roc_auc": 0.5693,
+    "roc_auc": 0.5706,
     "pr_auc": 0.0169,
+    "positive_rate": 0.0117,
+    "top10_capture": 0.1679,
+    "top10_lift": 1.68
+  },
+  "logistic_regression": {
+    "roc_auc": 0.587,
+    "pr_auc": 0.0222,
     "positive_rate": 0.0117,
     "top10_capture": 0.1847,
     "top10_lift": 1.85
-  },
-  "logistic_regression": {
-    "roc_auc": 0.5867,
-    "pr_auc": 0.0224,
-    "positive_rate": 0.0117,
-    "top10_capture": 0.1832,
-    "top10_lift": 1.83
   },
   "train_rows": 22029,
   "test_rows": 56036,
   "horizon_days": 180,
   "driver_group_share_pct": {
-    "Spend & basket": 70.19999694824219,
-    "Delivery experience": 15.699999809265137,
-    "Recency & tenure": 14.199999809265137,
-    "Customer location": 0.0,
-    "Payment method": 0.0,
-    "Product category": 0.0,
-    "Review scores": 0.0
+    "Spend & basket": 41.5,
+    "Recency & tenure": 31.100000381469727,
+    "Delivery experience": 14.800000190734863,
+    "Review scores": 6.0,
+    "Product category": 4.699999809265137,
+    "Payment method": 1.7999999523162842,
+    "Customer location": 0.0
   },
   "top_features": {
-    "last_order_value": 0.005799999926239252,
-    "monetary": 0.0038999998942017555,
-    "avg_delivery_days": 0.0027000000700354576,
-    "recency_days": 0.0024999999441206455,
-    "frequency": 0.0024999999441206455,
-    "customer_state_SP": 0.0,
-    "main_payment_type_voucher": 0.0,
-    "main_payment_type_debit_card": 0.0,
-    "main_payment_type_credit_card": 0.0,
-    "main_payment_type_boleto": 0.0
+    "recency_days": 0.0982000008225441,
+    "avg_installments": 0.04580000042915344,
+    "monetary": 0.04179999977350235,
+    "freight_ratio": 0.026499999687075615,
+    "avg_order_value": 0.024299999698996544,
+    "max_days_late": 0.019300000742077827,
+    "tenure_days": 0.014700000174343586,
+    "last_delivery_days": 0.01269999984651804,
+    "last_order_value": 0.012199999764561653,
+    "avg_review_score": 0.011800000444054604
   }
 }

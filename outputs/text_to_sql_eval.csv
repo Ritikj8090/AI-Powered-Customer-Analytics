@@ -1,0 +1,135 @@
+id,question,correct,attempts,error,seconds,generated_sql
+1,How many delivered orders are there?,True,1,,9.5,"SELECT COUNT(*) AS delivered_orders
+FROM v_orders_enriched
+WHERE order_status = 'delivered'"
+2,How many unique customers are in the database?,False,1,,1.9,"SELECT COUNT(DISTINCT customer_unique_id) AS unique_customers
+FROM v_customer_summary"
+3,What is the total revenue from delivered orders?,True,1,,1.9,"SELECT ROUND(SUM(order_total), 2) AS total_revenue
+FROM v_orders_enriched
+WHERE order_status = 'delivered'"
+4,What is the average order value of delivered orders?,True,1,,1.7,"SELECT AVG(order_total) AS avg_order_value
+FROM v_orders_enriched
+WHERE order_status = 'delivered'"
+5,Which 5 product categories generated the most revenue from delivered orders?,True,1,,5.3,"SELECT COALESCE(t.product_category_name_english, p.product_category_name) AS category,
+       SUM(oi.price + oi.freight_value) AS revenue
+FROM order_items oi
+JOIN orders o ON o.order_id = oi.order_id
+JOIN products p ON p.product_id = oi.product_id
+LEFT JOIN category_translation t ON t.product_category_name = p.product_category_name
+WHERE o.order_status = 'delivered'
+GROUP BY 1
+ORDER BY revenue DESC
+LIMIT 5"
+6,Which customer state has the most unique customers?,False,1,,2.6,"SELECT customer_state, COUNT(DISTINCT customer_unique_id) AS unique_customers
+FROM v_customer_summary
+GROUP BY customer_state
+ORDER BY unique_customers DESC
+LIMIT 1"
+7,What percentage of delivered orders arrived after the estimated delivery date?,True,1,,3.2,"SELECT ROUND(SUM(CASE WHEN is_late = 1 THEN 1 ELSE 0 END) * 100.0 / COUNT(*), 2) AS late_percentage
+FROM v_orders_enriched
+WHERE order_status = 'delivered'"
+8,What is the average review score across all reviews?,True,1,,1.0,"SELECT AVG(review_score) AS avg_review_score
+FROM order_reviews"
+9,How many orders were canceled?,True,1,,1.5,"SELECT COUNT(*) AS canceled_orders
+FROM v_orders_enriched
+WHERE order_status = 'canceled'"
+10,Which payment type appears in the most payment transactions?,False,1,,2.8,"SELECT main_payment_type AS payment_type, COUNT(*) AS payment_count
+FROM v_orders_enriched
+WHERE order_status = 'delivered'
+GROUP BY main_payment_type
+ORDER BY payment_count DESC
+LIMIT 1"
+11,What was the revenue from delivered orders in each month of 2018?,True,1,,4.1,"SELECT order_month, ROUND(SUM(order_total), 2) AS revenue
+FROM v_orders_enriched
+WHERE order_status = 'delivered'
+  AND purchase_ts >= '2018-01-01' AND purchase_ts < '2019-01-01'
+GROUP BY order_month
+ORDER BY order_month"
+12,What is the average delivery time in days for delivered orders in each customer state?,True,1,,2.9,"SELECT customer_state, AVG(delivery_days) AS avg_delivery_days
+FROM v_orders_enriched
+WHERE order_status = 'delivered'
+GROUP BY customer_state
+ORDER BY avg_delivery_days DESC
+LIMIT 100"
+13,Which 5 states have the most sellers?,True,1,,2.4,"SELECT s.seller_state AS state,
+       COUNT(DISTINCT s.seller_id) AS seller_count
+FROM sellers s
+GROUP BY s.seller_state
+ORDER BY seller_count DESC
+LIMIT 5"
+14,What is the average freight value per order item?,True,1,,1.3,"SELECT AVG(freight_value) AS avg_freight_value_per_item
+FROM order_items"
+15,Which 10 sellers earned the most from item prices on delivered orders?,True,1,,4.7,"SELECT s.seller_id, s.seller_state, SUM(oi.price) AS total_item_price
+FROM sellers s
+JOIN order_items oi ON s.seller_id = oi.seller_id
+JOIN orders o ON o.order_id = oi.order_id
+WHERE o.order_status = 'delivered'
+GROUP BY s.seller_id, s.seller_state
+ORDER BY total_item_price DESC
+LIMIT 10"
+16,What percentage of customers made more than one delivered purchase?,True,1,,2.7,"SELECT ROUND(100.0 * SUM(CASE WHEN frequency > 1 THEN 1 ELSE 0 END) / COUNT(*), 2) AS repeat_customer_percentage
+FROM v_customer_summary"
+17,What is the average review score for late deliveries compared with on-time deliveries?,False,1,,2.5,"SELECT AVG(review_score) AS avg_review_score, is_late
+FROM v_orders_enriched
+WHERE order_status = 'delivered'
+GROUP BY is_late
+ORDER BY is_late"
+18,How many orders were placed in each year?,False,1,,2.4,"SELECT EXTRACT(YEAR FROM purchase_ts) AS year, COUNT(order_id) AS orders
+FROM v_orders_enriched
+WHERE order_status = 'delivered'
+GROUP BY year
+ORDER BY year"
+19,"On average, how many items does an order contain?",True,1,,1.7,"SELECT AVG(n_items) AS avg_items_per_order
+FROM v_orders_enriched
+WHERE order_status = 'delivered'"
+20,Which product category with at least 100 reviews has the lowest average review score?,False,1,,5.8,"SELECT COALESCE(t.product_category_name_english, p.product_category_name) AS category,
+       AVG(r.review_score) AS avg_review_score
+FROM order_reviews r
+JOIN order_items oi ON oi.order_id = r.order_id
+JOIN products p ON p.product_id = oi.product_id
+LEFT JOIN category_translation t ON t.product_category_name = p.product_category_name
+GROUP BY 1
+HAVING COUNT(r.review_id) >= 100
+ORDER BY avg_review_score ASC
+LIMIT 1"
+21,How many reviews gave a 1-star score?,True,1,,1.3,"SELECT COUNT(*) AS one_star_reviews
+FROM order_reviews
+WHERE review_score = 1"
+22,What is the largest number of installments used in a single payment?,True,1,,1.4,"SELECT MAX(max_installments) AS max_installments
+FROM v_orders_enriched"
+23,What is the total revenue from delivered orders for each main payment type?,True,1,,3.3,"SELECT main_payment_type, ROUND(SUM(order_total), 2) AS total_revenue
+FROM v_orders_enriched
+WHERE order_status = 'delivered'
+GROUP BY main_payment_type
+ORDER BY total_revenue DESC
+LIMIT 100"
+24,Which month of 2017 had the most delivered orders?,True,1,,4.1,"SELECT order_month, COUNT(*) AS orders
+FROM v_orders_enriched
+WHERE order_status = 'delivered'
+  AND purchase_ts >= '2017-01-01' AND purchase_ts < '2018-01-01'
+GROUP BY order_month
+ORDER BY orders DESC
+LIMIT 1"
+25,How many products have no category?,False,1,,2.3,"SELECT COUNT(*) AS products_without_category
+FROM products p
+LEFT JOIN category_translation t ON t.product_category_name = p.product_category_name
+WHERE t.product_category_name IS NULL"
+26,Which 5 customer states have the highest average order value for delivered orders?,True,1,,4.0,"SELECT cs.customer_state, ROUND(AVG(oe.order_total), 2) AS avg_order_value
+FROM v_orders_enriched oe
+JOIN v_customer_summary cs ON cs.customer_unique_id = oe.customer_unique_id
+WHERE oe.order_status = 'delivered'
+GROUP BY cs.customer_state
+ORDER BY avg_order_value DESC
+LIMIT 5"
+27,How many unique customers are located in the state of Sao Paulo?,False,1,,1.9,"SELECT COUNT(DISTINCT customer_unique_id) AS unique_customers
+FROM v_customer_summary
+WHERE customer_state = 'SP'"
+28,What is the total freight cost of delivered orders?,True,1,,1.8,"SELECT SUM(freight_value) AS total_freight_cost
+FROM v_orders_enriched
+WHERE order_status = 'delivered'"
+29,How many delivered orders took more than 30 days to arrive?,True,1,,2.1,"SELECT COUNT(*) AS orders_over_30_days
+FROM v_orders_enriched
+WHERE order_status = 'delivered' AND delivery_days > 30"
+30,What is the average number of days between purchase and the estimated delivery date?,False,1,,1.8,"SELECT AVG(days_vs_estimate) AS avg_days_vs_estimate
+FROM v_orders_enriched
+WHERE order_status = 'delivered'"

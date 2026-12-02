@@ -1,0 +1,9 @@
+{
+  "provider": "ollama",
+  "model": "qwen2.5-coder:7b",
+  "questions": 30,
+  "execution_accuracy": 0.7,
+  "first_try_accuracy": 0.7,
+  "failed_to_run": 0,
+  "avg_seconds": 2.9
+}
